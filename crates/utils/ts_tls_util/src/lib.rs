@@ -5,7 +5,7 @@ use std::sync::{Arc, LazyLock};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_rustls::{
     TlsConnector,
-    rustls::{ClientConfig, RootCertStore},
+    rustls::{ClientConfig, RootCertStore, crypto::aws_lc_rs::default_provider},
 };
 pub use tokio_rustls::{client::TlsStream, rustls::pki_types::ServerName};
 use url::Url;
@@ -45,7 +45,9 @@ where
     Io: AsyncRead + AsyncWrite + Unpin,
 {
     // TODO(npry): custom tls cert verifier to support commonname overrides and self-signed certs
-    let mut rustls_config = ClientConfig::builder()
+    let mut rustls_config = ClientConfig::builder_with_provider(Arc::new(default_provider()))
+        .with_safe_default_protocol_versions()
+        .map_err(std::io::Error::other)?
         .with_root_certificates(ROOT_CERT_STORE.clone())
         .with_no_client_auth();
 

@@ -174,12 +174,12 @@ fn udp_rx(sock: impl Borrow<UdpSocket>) -> impl Stream<Item = UdpRx> {
 
     let buf = BytesMut::zeroed(REQUIRED_CAPACITY);
 
-    futures_util::stream::try_unfold((sock, buf), async |(sock, mut buf)| {
+    futures_util::stream::unfold((sock, buf), async |(sock, mut buf)| {
         let mut v = vec![];
 
         // Batch receive: wait until any packets are available from the socket, then try
         // to read as many as possible until we exhaust the underlying buffer and see a wouldblock.
-        {
+        let result: io::Result<()> = async {
             let sock = sock.borrow();
             sock.readable().await?;
 
@@ -193,17 +193,37 @@ fn udp_rx(sock: impl Borrow<UdpSocket>) -> impl Stream<Item = UdpRx> {
                     Err(e) if e.kind() == ErrorKind::WouldBlock => {
                         break;
                     }
+                    // Windows reports an ICMP port-unreachable for an earlier send as a receive
+                    // error. The socket is still usable and later datagrams may be queued.
+                    Err(e) if e.kind() == ErrorKind::ConnectionReset => {
+                        tracing::debug!(error = %e, "udp receive reset, continuing");
+                        continue;
+                    }
                     Err(e) => return Err(e),
                 };
 
                 let pkt_buf = buf.split_to(n);
                 v.push((who, PacketMut::from(pkt_buf)));
             }
-        };
+
+            Ok(())
+        }
+        .await;
 
         tracing::trace!(n_pkts = v.len(), "udp rx batch");
 
-        Ok(Some((v.into_iter().into_group_map(), (sock, buf))))
+        // A receive error must not end the stream, or the socket is never read again. Packets
+        // read before an error are still delivered.
+        let item = match result {
+            Err(e) if v.is_empty() => {
+                // Bound the retry rate if the error persists.
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                Err(e)
+            }
+            _ => Ok(v.into_iter().into_group_map()),
+        };
+
+        Some((item, (sock, buf)))
     })
     .map(UdpRx)
 }
@@ -400,11 +420,6 @@ impl Message<StreamMessage<UdpRx, (), ()>> for DirectActor {
             _ => return,
         };
 
-        const ACCEPTABLE_ERR: &[io::ErrorKind] = {
-            use io::ErrorKind::*;
-            &[NetworkDown, NetworkUnreachable, HostUnreachable, TimedOut]
-        };
-
         match msg {
             Ok(mp) => {
                 for (ep, pkts) in mp {
@@ -415,13 +430,53 @@ impl Message<StreamMessage<UdpRx, (), ()>> for DirectActor {
                         .unwrap();
                 }
             }
-            Err(e) if ACCEPTABLE_ERR.contains(&e.kind()) => {
+            Err(e) => {
                 tracing::error!(error = %e, "udp receive error");
             }
-            Err(e) => {
-                tracing::error!(error = %e, "unrecoverable error, die");
-                panic!()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    async fn next_batch(
+        rx: &mut (impl Stream<Item = UdpRx> + Unpin),
+    ) -> HashMap<SocketAddr, Vec<PacketMut>> {
+        loop {
+            let item = tokio::time::timeout(Duration::from_secs(5), rx.next()).await;
+            match item
+                .expect("receive stream stalled")
+                .expect("receive stream ended")
+                .0
+            {
+                Ok(batch) => return batch,
+                Err(_) => continue,
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn receive_stream_survives_reset_from_closed_peer() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let addr = sock.local_addr().unwrap();
+        let mut rx = udp_rx(sock.clone()).boxed();
+
+        // Sending to a closed port makes Windows fail the next receive with ConnectionReset.
+        let closed = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let closed_addr = closed.local_addr().unwrap();
+        drop(closed);
+        sock.send_to(b"x", closed_addr).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        for payload in [b"one", b"two"] {
+            peer.send_to(payload, addr).await.unwrap();
+            let batch = next_batch(&mut rx).await;
+            assert_eq!(batch[&peer.local_addr().unwrap()].len(), 1);
         }
     }
 }

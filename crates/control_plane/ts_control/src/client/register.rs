@@ -127,15 +127,11 @@ pub async fn register(
     let node_public_key = node_keystate.node_keys.public;
     let network_lock_public_key = node_keystate.network_lock_keys.public;
 
+    let app = config.format_client_name();
     let register_req = RegisterRequest {
         version: CapabilityVersion::CURRENT,
         node_key: node_public_key,
-        hostinfo: HostInfo {
-            hostname: config.hostname.as_deref(),
-            app: &config.format_client_name(),
-            ipn_version: crate::PKG_VERSION,
-            ..Default::default()
-        },
+        hostinfo: host_info(config, &app),
         nl_key: Some(network_lock_public_key),
         auth: auth_key.map(RegisterAuth::from),
         followup,
@@ -198,5 +194,39 @@ pub async fn register(
         }
     } else {
         Ok(())
+    }
+}
+
+fn host_info<'a>(config: &'a crate::Config, app: &'a str) -> HostInfo<'a> {
+    HostInfo {
+        hostname: config.hostname.as_deref(),
+        app,
+        ipn_version: crate::PKG_VERSION,
+        // Without them control gives the device no tags, and it joins owned by the user who
+        // approves it.
+        request_tags: (!config.tags.is_empty())
+            .then(|| config.tags.iter().map(String::as_str).collect()),
+        ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::host_info;
+
+    #[test]
+    fn the_requested_tags_go_into_the_host_info() {
+        let config = crate::Config {
+            tags: vec!["tag:remote-admin".to_owned()],
+            ..Default::default()
+        };
+        let json = serde_json::to_value(host_info(&config, "app")).unwrap();
+        assert_eq!(json["RequestTags"], serde_json::json!(["tag:remote-admin"]));
+    }
+
+    #[test]
+    fn no_tags_send_no_tag_field() {
+        let json = serde_json::to_value(host_info(&crate::Config::default(), "app")).unwrap();
+        assert!(json.get("RequestTags").is_none());
     }
 }

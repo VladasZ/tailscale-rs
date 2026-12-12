@@ -124,7 +124,6 @@ ts_control_noise = { path = "crates/control_plane/ts_control_noise", version = "
 ts_control_serde = { path = "crates/control_plane/ts_control_serde", version = "0.7.1" }
 
 ts_kv_store = { path = "crates/kv_store/ts_kv_store", version = "0.7.1" }
-ts_kv_store_tokio = { path = "crates/kv_store/ts_kv_store_tokio", version = "0.7.1" }
 
 ts_dataplane = { path = "crates/net/ts_dataplane", version = "0.7.1" }
 ts_derp = { path = "crates/net/underlay/ts_derp", version = "0.7.1" }
@@ -140,7 +139,6 @@ ts_packetfilter_state = { path = "crates/net/overlay/ts_packetfilter_state", ver
 ts_transport = { path = "crates/net/ts_transport", version = "0.7.1" }
 ts_tunnel = { path = "crates/net/protocol/ts_tunnel", version = "0.7.1" }
 
-ts_actor = { path = "crates/utils/ts_actor", version = "0.7.1" }
 ts_cli_util = { path = "crates/utils/ts_cli_util" }
 ts_http_util = { path = "crates/utils/ts_http_util", version = "0.7.1" }
 ts_keys = { path = "crates/utils/ts_keys", version = "0.7.1" }
@@ -152,7 +150,7 @@ ts_time = { path = "crates/utils/ts_time", version = "0.7.1" }
 
 [workspace.lints.rust]
 closure_returning_async_block = "warn"
-let-underscore = "warn"
+let_underscore = "warn"
 missing_docs = "warn"
 
 # useful reference: https://rust-lang.github.io/rust-clippy/master/index.html
@@ -168,28 +166,19 @@ broken_intra_doc_links = "deny"
 invalid_html_tags = "deny"
 private_intra_doc_links = "deny"
 
-[profile.release]
-lto = true
-opt-level = "s"
-split-debuginfo = "packed"
-strip = true
-
-[profile.bench]
-debug = true
+[profile.dev.package."*"]
 opt-level = 3
-split-debuginfo = "off"
-codegen-units = 1
-strip = false
 
-[profile.faststrip]
-debug = false
-lto = true
-opt-level = 3
-split-debuginfo = "off"
+[profile.deploy]
 codegen-units = 1
-incremental = false
-strip = true
 inherits = "release"
+lto = "fat"
+opt-level = 3
+strip = true
+
+[profile.deploy-wasm]
+inherits = "deploy"
+strip = false
 
 [package]
 name = "tailscale"
